@@ -2,7 +2,7 @@ package eu.interedition.collatex.http;
 
 import eu.interedition.collatex.io.*;
 
-import javax.ws.rs.core.Application;
+import jakarta.ws.rs.core.Application;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
