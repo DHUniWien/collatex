@@ -23,8 +23,10 @@ import eu.interedition.collatex.CollationAlgorithm;
 import eu.interedition.collatex.CollationAlgorithmFactory;
 import eu.interedition.collatex.Token;
 import eu.interedition.collatex.VariantGraph;
+import eu.interedition.collatex.dekker.DekkerAlgorithm;
 import eu.interedition.collatex.matching.EqualityTokenComparator;
 import eu.interedition.collatex.simple.*;
+import eu.interedition.collatex.util.TableVariantGraphBuilder;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.ParseException;
 import org.w3c.dom.Document;
@@ -46,7 +48,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -57,6 +61,12 @@ import java.util.stream.Stream;
 public class CollationPipe {
 
     public static void start(CommandLine commandLine) throws Exception {
+        // Are we extending an existing collation? Handle it separately if so
+        if (commandLine.hasOption("b")) {
+            extend(commandLine);
+            return;
+        }
+
         List<SimpleWitness> witnesses = null;
         Function<String, Stream<String>> tokenizer = SimplePatternTokenizer.BY_WS_OR_PUNCT;
         Function<String, String> normalizer = SimpleTokenNormalizers.LC_TRIM_WS;
@@ -191,6 +201,84 @@ public class CollationPipe {
             } else {
                 JsonProcessor.write(variantGraph, out);
             }
+        }
+    }
+
+    private static void extend(CommandLine commandLine) throws Exception {
+        final String base = commandLine.getOptionValue("b");
+        final String[] args = commandLine.getArgs();
+        // a million sanity checks on the passed arguments
+        if (args.length != 1) {
+            throw new ParseException("--base needs exactly one JSON input with the new witnesses");
+        }
+        if ("-".equals(base) && "-".equals(args[0])) {
+            throw new ParseException("--base and the new witnesses cannot both be read from standard input");
+        }
+        final String outputFormat = commandLine.getOptionValue("f", "json").toLowerCase();
+        if (!"json".equals(outputFormat)) {
+            throw new ParseException("--base only supports the 'json' output format");
+        }
+        // disable the options that make no sense here
+        for (String option : new String[] { "s", "xml", "xp" }) {
+            if (commandLine.hasOption(option)) {
+                throw new ParseException("--base does not support the -" + option + " option");
+            }
+        }
+
+        final SimpleCollation collation;
+        try (InputStream inputStream = argumentToInputStream(args[0])) {
+            collation = JsonProcessor.read(inputStream);
+        } catch (MalformedURLException urlEx) {
+            throw new ParseException("Invalid resource: " + args[0]);
+        }
+        final String algorithmOption = commandLine.getOptionValue("a", "dekker").toLowerCase();
+        if (!"dekker".equals(algorithmOption) || !(collation.getAlgorithm() instanceof DekkerAlgorithm)) {
+            throw new ParseException("--base is only supported with the dekker algorithm");
+        }
+        final DekkerAlgorithm algorithm = (DekkerAlgorithm) collation.getAlgorithm();
+
+        final ExistingCollation existing;
+        try (InputStream inputStream = argumentToInputStream(base)) {
+            existing = JsonProcessor.readExisting(inputStream);
+        } catch (MalformedURLException urlEx) {
+            throw new ParseException("Invalid resource: " + base);
+        }
+
+        final Set<String> sigla = new HashSet<>();
+        existing.witnesses().forEach(w -> sigla.add(w.getSigil()));
+        final List<SimpleWitness> additions = collation.getWitnesses();
+        for (SimpleWitness witness : additions) {
+            if (!sigla.add(witness.getSigil())) {
+                throw new IllegalArgumentException("Witness sigil '" + witness.getSigil() + "' is used more than once");
+            }
+            if (!witness.iterator().hasNext()) {
+                throw new IllegalArgumentException("Witness '" + witness.getSigil() + "' has no tokens");
+            }
+            for (Token token : witness) {
+                if (token instanceof JsonProcessor.Token && ((JsonProcessor.Token) token).getJsonNode().containsKey("id")) {
+                    throw new IllegalArgumentException("New witness '" + witness.getSigil()
+                        + "' has a token with an 'id'; new tokens must not carry ids");
+                }
+            }
+        }
+
+        final VariantGraph variantGraph = TableVariantGraphBuilder.build(existing.witnesses(), existing.table());
+        for (SimpleWitness witness : existing.witnesses()) {
+            // make sure we didn't get a witness in the existing collation with no tokens
+            if (!witness.iterator().hasNext()) {
+                throw new IllegalArgumentException("Existing witness '" + witness.getSigil() + "' has no tokens");
+            }
+        }
+        algorithm.collate(variantGraph, new ArrayList<>(existing.witnesses()), new ArrayList<>(additions));
+
+        if (collation.isJoined() && !commandLine.hasOption("t")) {
+            VariantGraph.JOIN.apply(variantGraph);
+        }
+
+        final String output = commandLine.getOptionValue("o", "-");
+        final Charset outputCharset = Charset.forName(commandLine.getOptionValue("oe", StandardCharsets.UTF_8.name()));
+        try (PrintWriter out = argumentToOutput(output, outputCharset)) {
+            JsonProcessor.write(variantGraph, out, existing.objectTokens());
         }
     }
 

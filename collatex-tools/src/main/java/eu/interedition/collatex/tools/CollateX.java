@@ -65,7 +65,7 @@ public class CollateX {
     }
 
     private static void help() {
-        new HelpFormatter().printHelp(ERROR_LOG, 78, "collatex [<options>]\n (<json_input> | <witness_1> <witness_2> [[<witness_3>] ...])", "", OPTIONS, 2, 4, "");
+        new HelpFormatter().printHelp(ERROR_LOG, 78, "collatex [<options>]\n (<json_input> | <witness_1> <witness_2> [[<witness_3>] ...])\n collatex [<options>] --base <json_table> <json_input>", "", OPTIONS, 2, 4, "");
     }
 
     public static void error(String str, Throwable t) {
@@ -86,6 +86,7 @@ public class CollateX {
         OPTIONS.addOption("a", "algorithm", true, "progressive alignment algorithm to use 'dekker' (default), 'medite', 'needleman-wunsch'");
         OPTIONS.addOption("t", "tokenized", false, "consecutive matches of tokens will *not* be joined to segments");
         OPTIONS.addOption("f", "format", true, "result/output format: 'json', 'csv', 'dot', 'graphml', 'tei'");
+        OPTIONS.addOption("b", "base", true, "existing CollateX-JSON collation to add the given witnesses to");
         OPTIONS.addOption("s", "script", true, "ECMA/JavaScript resource with functions to be plugged into the alignment algorithm");
 
         OPTIONS.addOption("S", "http", false, "start RESTful HTTP server");

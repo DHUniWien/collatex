@@ -113,30 +113,7 @@ public class JsonProcessor {
                         if (tokenNode.getValueType() != JsonValue.ValueType.OBJECT) {
                             throw new IOException(String.format("Expected token object in 'tokens' field in witness \"%s\"", witness));
                         }
-                        final JsonObject tokenObject = (JsonObject) tokenNode;
-                        String tokenContent;
-                        try {
-                            tokenContent = tokenObject.getString("t");
-                        } catch (ClassCastException | NullPointerException e) {
-                            throw new IOException(String.format("Expected textual token content field 't' in witness \"%s\"", witness));
-                        }
-
-                        String normalizedTokenContent;
-                        if (tokenObject.containsKey("n")) {
-                            try {
-                                normalizedTokenContent = tokenObject.getString("n");
-                            } catch (ClassCastException e) {
-                                throw new IOException(String.format("Expected textual normalized token content in witness \"%s\"", witness));
-                            }
-                        } else {
-                            normalizedTokenContent = SimpleWitness.TOKEN_NORMALIZER.apply(tokenContent);
-                        }
-
-                        if (normalizedTokenContent == null || normalizedTokenContent.length() == 0) {
-                            throw new IOException(String.format("Empty token encountered in witness \"%s\"", witness));
-                        }
-
-                        tokens.add(new Token(witness, tokenContent, normalizedTokenContent, tokenObject));
+                        tokens.add(tokenFromObject(witness, (JsonObject) tokenNode));
                     }
                     witness.setTokens(tokens);
                 } else {
@@ -208,19 +185,140 @@ public class JsonProcessor {
         }
     }
 
+    private static Token tokenFromObject(SimpleWitness witness, JsonObject tokenObject) throws IOException {
+        String tokenContent;
+        try {
+            tokenContent = tokenObject.getString("t");
+        } catch (ClassCastException | NullPointerException e) {
+            throw new IOException(String.format("Expected textual token content field 't' in witness \"%s\"", witness));
+        }
+
+        String normalizedTokenContent;
+        if (tokenObject.containsKey("n")) {
+            try {
+                normalizedTokenContent = tokenObject.getString("n");
+            } catch (ClassCastException e) {
+                throw new IOException(String.format("Expected textual normalized token content in witness \"%s\"", witness));
+            }
+        } else {
+            normalizedTokenContent = SimpleWitness.TOKEN_NORMALIZER.apply(tokenContent);
+        }
+
+        if (normalizedTokenContent == null || normalizedTokenContent.length() == 0) {
+            throw new IOException(String.format("Empty token encountered in witness \"%s\"", witness));
+        }
+
+        return new Token(witness, tokenContent, normalizedTokenContent, tokenObject);
+    }
+
+    public static ExistingCollation readExisting(InputStream inputStream) throws IOException {
+        try (JsonReader reader = Json.createReader(inputStream)) {
+            final JsonStructure collationNode = reader.read();
+            if (collationNode.getValueType() != JsonValue.ValueType.OBJECT) {
+                throw new IOException("Expecting JSON object");
+            }
+            final JsonObject collationObject = (JsonObject) collationNode;
+
+            final JsonValue witnessesNode = collationObject.get("witnesses");
+            if (witnessesNode == null || witnessesNode.getValueType() != JsonValue.ValueType.ARRAY) {
+                throw new IOException("Expecting 'witnesses' array");
+            }
+            final List<SimpleWitness> witnesses = new ArrayList<>();
+            for (JsonValue witnessNode : (JsonArray) witnessesNode) {
+                if (witnessNode.getValueType() != JsonValue.ValueType.STRING) {
+                    throw new IOException("Expecting textual witness sigil");
+                }
+                final String sigil = ((JsonString) witnessNode).getString();
+                if (sigil.trim().isEmpty()) {
+                    throw new IOException("Empty witness sigil encountered");
+                }
+                final SimpleWitness witness = new SimpleWitness(sigil);
+                if (witnesses.stream().anyMatch(w -> w.getSigil().equals(sigil))) {
+                    throw new IOException(String.format("Duplicate sigil for witness '%s'", sigil));
+                }
+                witnesses.add(witness);
+            }
+            if (witnesses.isEmpty()) {
+                throw new IOException("No witnesses in collation");
+            }
+
+            final JsonValue tableNode = collationObject.get("table");
+            if (tableNode == null || tableNode.getValueType() != JsonValue.ValueType.ARRAY) {
+                throw new IOException("Expecting 'table' array");
+            }
+            boolean objectTokens = false;
+            final List<List<List<eu.interedition.collatex.Token>>> table = new ArrayList<>();
+            for (JsonValue columnNode : (JsonArray) tableNode) {
+                if (columnNode.getValueType() != JsonValue.ValueType.ARRAY) {
+                    throw new IOException("Expecting array of cells in 'table'");
+                }
+                final JsonArray cellNodes = (JsonArray) columnNode;
+                if (cellNodes.size() != witnesses.size()) {
+                    throw new IOException(String.format("Expected %d cells in table column %d, found %d",
+                        witnesses.size(), table.size(), cellNodes.size()));
+                }
+                final List<List<eu.interedition.collatex.Token>> column = new ArrayList<>(cellNodes.size());
+                for (int w = 0; w < cellNodes.size(); w++) {
+                    final SimpleWitness witness = witnesses.get(w);
+                    final JsonValue cellNode = cellNodes.get(w);
+                    final List<eu.interedition.collatex.Token> cell = new ArrayList<>();
+                    if (cellNode.getValueType() == JsonValue.ValueType.ARRAY) {
+                        for (JsonValue tokenNode : (JsonArray) cellNode) {
+                            switch (tokenNode.getValueType()) {
+                                case STRING -> {
+                                    final String content = ((JsonString) tokenNode).getString();
+                                    final String normalized = SimpleTokenNormalizers.LC_TRIM_WS.apply(content);
+                                    if (normalized == null || normalized.isEmpty()) {
+                                        throw new IOException(String.format("Empty token encountered in witness \"%s\"", witness));
+                                    }
+                                    cell.add(new SimpleToken(witness, content, normalized));
+                                }
+                                case OBJECT -> {
+                                    objectTokens = true;
+                                    cell.add(tokenFromObject(witness, (JsonObject) tokenNode));
+                                }
+                                default -> throw new IOException(String.format("Expected token string or object in witness \"%s\"", witness));
+                            }
+                        }
+                    } else if (cellNode.getValueType() != JsonValue.ValueType.NULL) {
+                        throw new IOException(String.format("Expected token array or null in table cell of witness \"%s\"", witness));
+                    }
+                    column.add(cell);
+                }
+                if (column.stream().allMatch(List::isEmpty)) {
+                    throw new IOException(String.format("Column %d has no tokens", table.size()));
+                }
+                table.add(column);
+            }
+            return new ExistingCollation(witnesses, table, objectTokens);
+        }
+    }
+
     public static void write(VariantGraph graph, OutputStream outputStream) throws IOException {
         try (final JsonGenerator jgen = Json.createGenerator(outputStream)) {
-            write(jgen, graph);
+            write(jgen, graph, false);
         }
     }
 
     public static void write(VariantGraph graph, PrintWriter writer) throws IOException {
+        write(graph, writer, false);
+    }
+
+    /**
+     * @param objectTokens when true, tokens that did not come from a JSON token object are written as
+     *                     {@code {"t": content, "n": normalized}} objects instead of bare strings
+     */
+    public static void write(VariantGraph graph, PrintWriter writer, boolean objectTokens) throws IOException {
         try (final JsonGenerator jgen = Json.createGenerator(writer)) {
-            write(jgen, graph);
+            write(jgen, graph, objectTokens);
         }
     }
 
     protected static void write(JsonGenerator jgen, VariantGraph graph) {
+        write(jgen, graph, false);
+    }
+
+    protected static void write(JsonGenerator jgen, VariantGraph graph, boolean objectTokens) {
         ParallelSegmentationApparatus.generate(VariantGraphRanking.of(graph), new ParallelSegmentationApparatus.GeneratorCallback() {
             @Override
             public void start() {
@@ -246,6 +344,11 @@ public class JsonProcessor {
                         .forEach(t -> {
                             if (t instanceof Token) {
                                 jgen.write(((Token) t).getJsonNode());
+                            } else if (objectTokens) {
+                                jgen.writeStartObject();
+                                jgen.write("t", t.getContent());
+                                jgen.write("n", t.getNormalized());
+                                jgen.writeEnd();
                             } else {
                                 jgen.write(t.getContent());
                             }
