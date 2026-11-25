@@ -54,11 +54,15 @@ public class ParallelSegmentationApparatus {
           continue;
         }
 
-        // spreading vertices with same rank according to their registered transpositions
+        // spreading vertices with same rank according to their registered transpositions;
+        // vertices with a column slot are never spread, so a column of an existing table stays one column
         final SortedMap<Integer, List<VariantGraph.Vertex>> verticesByTranspositionRank = new TreeMap<>();
         for (VariantGraph.Vertex v : verticesOfRank) {
           int transpositionRank = 0;
-          for (Set<VariantGraph.Vertex> transposition : v.transpositions()) {
+          final Set<Set<VariantGraph.Vertex>> transpositions = v.graph().slotOf(v).isPresent()
+              ? Collections.emptySet()
+              : v.transpositions();
+          for (Set<VariantGraph.Vertex> transposition : transpositions) {
             for (VariantGraph.Vertex tv : transposition) {
               transpositionRank += (ranking.apply(tv) - rank);
             }

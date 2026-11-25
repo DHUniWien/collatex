@@ -33,6 +33,19 @@ public class VariantGraph {
     final VariantGraph.Vertex start;
     final VariantGraph.Vertex end;
     final Map<Vertex, Set<Set<Vertex>>> transpositionIndex = new HashMap<>();
+    final Map<Vertex, ColumnSlot> slots = new HashMap<>();
+
+    // Keep track of alignment columns when we import an existing alignment table, as the client
+    // depends on these and the graph by itself won't preserve them.
+    public record ColumnSlot(int column, int position) implements Comparable<ColumnSlot> {
+        private static final Comparator<ColumnSlot> ORDER =
+            Comparator.comparingInt(ColumnSlot::column).thenComparingInt(ColumnSlot::position);
+
+        @Override
+        public int compareTo(ColumnSlot o) {
+            return ORDER.compare(this, o);
+        }
+    }
 
     public VariantGraph() {
         super();
@@ -96,6 +109,19 @@ public class VariantGraph {
             transpositionIndex.computeIfAbsent(vertex, v -> new HashSet<>()).add(t);
         }
         return t;
+    }
+
+    // Assign and use column slots where needed
+    public void assignSlot(Vertex vertex, ColumnSlot slot) {
+        slots.put(Objects.requireNonNull(vertex), Objects.requireNonNull(slot));
+    }
+
+    public Optional<ColumnSlot> slotOf(Vertex vertex) {
+        return Optional.ofNullable(slots.get(vertex));
+    }
+
+    public boolean hasSlots() {
+        return !slots.isEmpty();
     }
 
     public Set<Witness> witnesses() {
@@ -188,11 +214,18 @@ public class VariantGraph {
                 final Vertex joinCandidateVertex = vertex.outgoing.keySet().iterator().next();
                 final Set<Set<Vertex>> joinCandidateTranspositions = new HashSet<>(joinCandidateVertex.transpositions());
 
+                final ColumnSlot slot = graph.slots.get(vertex);
+                final ColumnSlot candidateSlot = graph.slots.get(joinCandidateVertex);
+                final boolean sameColumn = (slot == null && candidateSlot == null)
+                    || (slot != null && candidateSlot != null && slot.column() == candidateSlot.column());
+
                 boolean canJoin = !graph.end.equals(joinCandidateVertex) && //
                     joinCandidateVertex.incoming.size() == 1 && //
-                    transpositions.equals(joinCandidateTranspositions);
+                    transpositions.equals(joinCandidateTranspositions) && //
+                    sameColumn;
                 if (canJoin) {
                     vertex.add(joinCandidateVertex.tokens());
+                    graph.slots.remove(joinCandidateVertex);
                     for (Set<Vertex> t : new HashSet<>(joinCandidateVertex.transpositions())) {
                         final Set<Vertex> transposed = new HashSet<>(t);
                         transposed.remove(joinCandidateVertex);

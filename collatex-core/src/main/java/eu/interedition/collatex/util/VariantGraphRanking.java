@@ -24,6 +24,7 @@ import eu.interedition.collatex.VariantGraph;
 import eu.interedition.collatex.VariantGraph.Vertex;
 import eu.interedition.collatex.Witness;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -52,6 +53,9 @@ public class VariantGraphRanking implements Iterable<Set<VariantGraph.Vertex>>, 
     }
 
     public static VariantGraphRanking of(VariantGraph graph) {
+        if (graph.hasSlots()) {
+            return ofSlotted(graph);
+        }
         final VariantGraphRanking ranking = new VariantGraphRanking(graph);
         for (VariantGraph.Vertex v : graph.vertices()) {
             int rank = -1;
@@ -61,6 +65,61 @@ public class VariantGraphRanking implements Iterable<Set<VariantGraph.Vertex>>, 
             rank++;
             ranking.byVertex.put(v, rank);
             ranking.byRank.computeIfAbsent(rank, r -> new HashSet<>()).add(v);
+        }
+        return ranking;
+    }
+
+    /**
+     * Ranks a graph some of whose vertices carry {@link VariantGraph.ColumnSlot column slots}, ensuring that
+     * same-slotted vertices end up with the same rank and that slot order is preserved.
+     */
+    private static VariantGraphRanking ofSlotted(VariantGraph graph) {
+        final List<Vertex> vertices = new ArrayList<>();
+        graph.vertices().forEach(vertices::add);
+        final SortedMap<VariantGraph.ColumnSlot, List<Vertex>> bySlot = new TreeMap<>();
+        for (Vertex v : vertices) {
+            graph.slotOf(v).ifPresent(slot -> bySlot.computeIfAbsent(slot, s -> new ArrayList<>()).add(v));
+        }
+
+        final Map<Vertex, Integer> rank = new HashMap<>();
+        // a consistent ranking never needs a rank above the number of vertices
+        final int bound = vertices.size();
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (Vertex v : vertices) {
+                int r = rank.getOrDefault(v, 0);
+                for (Vertex incoming : v.incoming().keySet()) {
+                    r = Math.max(r, rank.get(incoming) + 1);
+                }
+                final Integer old = rank.put(v, r);
+                if (old == null || old != r) {
+                    changed = true;
+                }
+            }
+            int previous = 0;
+            for (List<Vertex> members : bySlot.values()) {
+                int r = previous + 1;
+                for (Vertex v : members) {
+                    r = Math.max(r, rank.get(v));
+                }
+                for (Vertex v : members) {
+                    if (rank.put(v, r) != r) { // members were all ranked in the loop above
+                        changed = true;
+                    }
+                }
+                previous = r;
+            }
+            if (rank.values().stream().anyMatch(r -> r > bound)) {
+                throw new IllegalStateException("Column slots contradict the order of the variant graph");
+            }
+        }
+
+        final VariantGraphRanking ranking = new VariantGraphRanking(graph);
+        for (Vertex v : vertices) {
+            final int r = rank.get(v);
+            ranking.byVertex.put(v, r);
+            ranking.byRank.computeIfAbsent(r, k -> new HashSet<>()).add(v);
         }
         return ranking;
     }

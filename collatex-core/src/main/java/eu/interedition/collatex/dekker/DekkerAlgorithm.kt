@@ -57,17 +57,39 @@ class DekkerAlgorithm @JvmOverloads constructor(private val comparator: Comparat
     // 2) Alignment phase
     // This phase uses a priority queue and looks at overlap between possible matches to find the optimal alignment and moves
     override fun collate(graph: VariantGraph, witnesses: List<Iterable<Token>>) {
+        collate(graph, emptyList(), witnesses)
+    }
+
+    // Collates [additions] one by one into [graph], which already holds the witnesses whose
+    // token sequences are given in [existing].
+    fun collate(graph: VariantGraph, existing: List<Iterable<Token>>, additions: List<Iterable<Token>>) {
         // phase 1: matching phase
         if (LOG.isLoggable(Level.FINE)) {
             LOG.fine("Building token index from the tokens of all witnesses")
         }
-        tokenIndex = TokenIndex(comparator, witnesses)
+        tokenIndex = TokenIndex(comparator, existing + additions)
         tokenIndex!!.prepare()
 
         // phase 2: alignment phase
         vertex_array = arrayOfNulls(tokenIndex!!.token_array!!.size)
-        var firstWitness = true
-        for (tokens in witnesses) {
+        var firstWitness = existing.isEmpty()
+        if (!firstWitness) {
+            // map the tokens of the witnesses already in the graph to their vertices
+            val tokenVertices: MutableMap<Token, VariantGraph.Vertex> = HashMap()
+            for (vertex in graph.vertices()) {
+                for (token in vertex.tokens()) {
+                    tokenVertices[token] = vertex
+                }
+            }
+            witnessTokenVertices = tokenVertices
+            for (tokens in existing) {
+                tokens.firstOrNull { it !in tokenVertices }?.let {
+                    throw IllegalArgumentException("Token $it of an existing witness is not in the graph")
+                }
+                updateTokenToVertexArray(tokens, tokens.first().witness)
+            }
+        }
+        for (tokens in additions) {
             val witness = StreamUtil.stream(tokens)
                 .findFirst()
                 .map { obj: Token -> obj.witness }
@@ -150,6 +172,11 @@ class DekkerAlgorithm @JvmOverloads constructor(private val comparator: Comparat
                 }
             }
 
+            // Drop alignments that would break a passed-in collation
+            if (graph.hasSlots()) {
+                dropAlignmentsAgainstRankOrder(graph, tokens, alignments)
+            }
+
             // Phase 2d: and merge
             merge(graph, tokens, alignments)
 
@@ -176,6 +203,23 @@ class DekkerAlgorithm @JvmOverloads constructor(private val comparator: Comparat
             updateTokenToVertexArray(tokens, witness)
             if (LOG.isLoggable(Level.FINER)) {
                 LOG.log(Level.FINER, "!{0}: {1}", arrayOf(graph, StreamUtil.stream(graph.vertices()).map { obj: VariantGraph.Vertex -> obj.toString() }.collect(Collectors.joining(", "))))
+            }
+        }
+    }
+
+    // Walks tokens in witness order and keeps an alignment only if its vertex ranks strictly after the vertex of the
+    // previously kept one, in the slot-aware ranking of [graph] before the merge.
+    private fun dropAlignmentsAgainstRankOrder(graph: VariantGraph, tokens: Iterable<Token>, alignments: MutableMap<Token, VariantGraph.Vertex>) {
+        val ranking = VariantGraphRanking.of(graph)
+        // the start vertex has rank 0 and is never aligned, so every aligned vertex ranks above it
+        var previous = ranking.apply(graph.start)
+        for (token in tokens) {
+            val vertex = alignments[token] ?: continue
+            val rank = ranking.apply(vertex)
+            if (rank > previous) {
+                previous = rank
+            } else {
+                alignments.remove(token)
             }
         }
     }
